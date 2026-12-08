@@ -83,6 +83,8 @@ function makeDependencies(overrides = {}) {
     healthPollIntervalMs: 1,
     sleep: async () => {},
     proxy,
+    ...(overrides.buildpackRunner ? { buildpackRunner: overrides.buildpackRunner } : {}),
+    ...(overrides.healthCheck ? { healthCheck: overrides.healthCheck } : {}),
     ...overrides.orchestratorOptions
   });
   return { store, dockerRunner, atlasClient, orchestrator, calls };
@@ -257,14 +259,14 @@ test('mutable tag changes after scan fail closed', async () => {
 });
 
 // Create a fake git service that records calls and returns one checkout directory.
-function makeFakeGit({ sha = 'f00dbabe1234567890abcdef1234567890abcdef', fail = null } = {}) {
+function makeFakeGit({ sha = 'f00dbabe1234567890abcdef1234567890abcdef', fail = null, hasDockerfile = true } = {}) {
   const calls = { clone: [], removed: [] };
   return {
     calls,
     async cloneRepo(repoUrl, branch, deployId) {
       calls.clone.push({ repoUrl, branch, deployId });
       if (fail) throw fail;
-      return { dir: `/tmp/workspaces/${deployId}`, commitSha: sha };
+      return { dir: `/tmp/workspaces/${deployId}`, commitSha: sha, hasDockerfile };
     },
     async removeWorkspace(deployId) {
       calls.removed.push(deployId);
@@ -338,15 +340,19 @@ test('clone failure ends FAILED and removes the workspace', async () => {
   assert.deepEqual(git.calls.removed, ['dep_abcdef']);
 });
 
-// Verify a missing Dockerfile is stored as NO_DOCKERFILE and leaves nothing in progress.
-test('missing Dockerfile ends FAILED with NO_DOCKERFILE', async () => {
-  const failure = Object.assign(new Error('Repository has no Dockerfile at its root'), {
-    reason: 'NO_DOCKERFILE'
-  });
-  const git = makeFakeGit({ fail: failure });
+// Verify a repository without a Dockerfile goes through the buildpack path and reaches RUNNING.
+test('repository without Dockerfile is built with buildpacks', async () => {
+  const git = makeFakeGit({ sha: 'b'.repeat(40), hasDockerfile: false });
+  const buildpackCalls = [];
   const { store, orchestrator, calls } = makeDependencies({
     store: makeStore({ repoUrl: 'https://github.com/example/app.git', branch: 'main', commitSha: '' }),
-    gitService: git
+    gitService: git,
+    buildpackRunner: {
+      async buildImage(directory, tag) {
+        buildpackCalls.push({ directory, tag });
+        return { strategy: 'buildpack' };
+      }
+    }
   });
 
   await orchestrator.runPipeline('dep_abcdef', {
@@ -354,9 +360,68 @@ test('missing Dockerfile ends FAILED with NO_DOCKERFILE', async () => {
     branch: 'main'
   });
 
-  assert.equal(store.getDeployment('dep_abcdef').status, STATUS.FAILED);
-  assert.equal(store.getDeployment('dep_abcdef').reason, 'NO_DOCKERFILE');
+  const row = store.getDeployment('dep_abcdef');
+  assert.equal(row.status, STATUS.RUNNING);
+  assert.equal(calls.build, 0, 'docker build path must not run');
+  assert.equal(buildpackCalls.length, 1);
+  assert.equal(buildpackCalls[0].tag, 'vajravyuha/sample-app:dep_abcdef');
+});
+
+// Verify a buildpack failure is stored with the buildpack reason and removes the image tag.
+test('buildpack failure ends FAILED with NO_BUILDPACK_MATCH and removes the image', async () => {
+  const git = makeFakeGit({ sha: 'c'.repeat(40), hasDockerfile: false });
+  const removed = [];
+  const failure = Object.assign(new Error('no buildpack matched'), { reason: 'NO_BUILDPACK_MATCH' });
+  const { store, orchestrator, calls } = makeDependencies({
+    store: makeStore({ repoUrl: 'https://github.com/example/app.git', branch: 'main', commitSha: '' }),
+    gitService: git,
+    buildpackRunner: { async buildImage() { throw failure; } },
+    dockerRunner: {
+      async removeImage(tag) { removed.push(tag); return true; }
+    }
+  });
+
+  await orchestrator.runPipeline('dep_abcdef', {
+    repoUrl: 'https://github.com/example/app.git',
+    branch: 'main'
+  });
+
+  const row = store.getDeployment('dep_abcdef');
+  assert.equal(row.status, STATUS.FAILED);
+  assert.equal(row.reason, 'NO_BUILDPACK_MATCH');
   assert.equal(calls.build, 0);
+  assert.deepEqual(removed, ['vajravyuha/sample-app:dep_abcdef']);
+});
+
+// Verify the container environment always carries PORT=3000.
+test('runContainer environment always carries PORT=3000', async () => {
+  const { calls, orchestrator } = makeDependencies();
+  await orchestrator.runPipeline('dep_abcdef', { envVars: { GREETING: 'hi' } });
+  assert.equal(calls.env.PORT, '3000');
+  assert.equal(calls.env.GREETING, 'hi');
+});
+
+// Verify a configurable containerPort flows into PORT and reaches runContainer.
+test('containerPort from the deployment is used for PORT and runContainer', async () => {
+  let captured = null;
+  const { calls, orchestrator } = makeDependencies({
+    store: makeStore({ containerPort: 8080 }),
+    runContainer: async (options) => { captured = options; return 'container-123'; }
+  });
+  await orchestrator.runPipeline('dep_abcdef', {});
+  assert.equal(calls.env.PORT, '8080');
+  assert.equal(captured.containerPort, 8080);
+});
+
+// Verify the default stays 3000 when no port is requested.
+test('containerPort defaults to 3000', async () => {
+  let captured = null;
+  const { calls, orchestrator } = makeDependencies({
+    runContainer: async (options) => { captured = options; return 'container-123'; }
+  });
+  await orchestrator.runPipeline('dep_abcdef', {});
+  assert.equal(calls.env.PORT, '3000');
+  assert.equal(captured.containerPort, 3000);
 });
 
 // Verify a build failure still removes the cloned workspace.
@@ -377,4 +442,18 @@ test('a failed build still removes the workspace', async () => {
 
   assert.equal(store.getDeployment('dep_abcdef').status, STATUS.FAILED);
   assert.deepEqual(git.calls.removed, ['dep_abcdef']);
+});
+
+// Verify a failed health check distinguishes APP_EXITED from other failures.
+test('health failure with a stopped container is APP_EXITED', async () => {
+  const { store, orchestrator } = makeDependencies({
+    healthCheck: async () => false,
+    dockerRunner: {
+      async inspect() { return { running: false, state: 'exited', id: 'container-123', labels: {} }; }
+    }
+  });
+  await orchestrator.runPipeline('dep_abcdef', {});
+  const row = store.getDeployment('dep_abcdef');
+  assert.equal(row.status, STATUS.FAILED);
+  assert.match(row.reason, /^APP_EXITED/);
 });

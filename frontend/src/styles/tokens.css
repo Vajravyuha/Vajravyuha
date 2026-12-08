@@ -1,22 +1,84 @@
 :root {
   color-scheme: dark;
-  --bg: #0B0F14;
-  --panel: #11171E;
-  --panel-2: #151D26;
-  --line: #1F2A36;
-  --text: #C9D4DF;
-  --muted: #6B7C8F;
-  --accent: #35D07F;
-  --warn: #E5A93D;
-  --danger: #E5484D;
-  --info: #4CC9F0;
+
+  /* ── Yggdrasil Protocol: black-space violet foundation ─────────── */
+  --bg: #060410;
+  --bg-2: #0B0718;
+  --panel: #141024;
+  --panel-2: #1B1633;
+  --panel-3: #0E0B1E;
+  --glass: linear-gradient(168deg, rgba(30, 24, 56, .78) 0%, rgba(16, 12, 32, .88) 100%);
+  --glass-soft: linear-gradient(168deg, rgba(30, 24, 56, .55), rgba(16, 12, 32, .6));
+  --line: rgba(201, 190, 255, .14);
+  --line-soft: rgba(201, 190, 255, .09);
+  --line-bright: rgba(201, 190, 255, .28);
+
+  /* Text — lavender-white on obsidian */
+  --text: #CFCCE6;
+  --text-strong: #F2EFFD;
+  --muted: #9C96C4;
+  --muted-2: #8B85B0;
+
+  /* Railway nebula — the house gradient */
+  --rail-1: #A78BFA;
+  --rail-2: #E879F9;
+  --rail-3: #7C3AED;
+  --rail-violet: #8B5CF6;
+  --nebula: linear-gradient(120deg, #7C3AED 0%, #A78BFA 32%, #E879F9 66%, #FDA4AF 100%);
+  --nebula-soft: linear-gradient(120deg, rgba(124, 58, 237, .9), rgba(232, 121, 249, .85));
+
+  /* Three realms */
+  --core: #2EE6A8;               /* Yggdrasil emerald */
+  --core-deep: #0E9F6E;
+  --core-glow: rgba(46, 230, 168, .38);
+  --atlas: #F5C15C;              /* the Load-Bearer gold */
+  --atlas-deep: #C8892B;
+  --atlas-glow: rgba(245, 193, 92, .36);
+  --heimdall: #9BB4FF;           /* the Watcher */
+  --heimdall-glow: rgba(155, 180, 255, .36);
+  --bifrost: linear-gradient(92deg, #FF5F6D 0%, #FF9F4D 16%, #FFE066 32%, #3DF08B 47%, #3FD6FF 63%, #5B8CFF 78%, #A855F7 93%);
+  --bifrost-dim: linear-gradient(92deg, rgba(255,95,109,.75), rgba(255,159,77,.75), rgba(255,224,102,.75), rgba(61,240,139,.75), rgba(63,214,255,.75), rgba(91,140,255,.75), rgba(168,85,247,.75));
+
+  --accent: var(--core);
+  --accent-strong: #6DF0BE;
+  --accent-dim: rgba(46, 230, 168, .12);
+  --accent-glow: rgba(46, 230, 168, .4);
+  --info: #5FD4FF;
+  --info-dim: rgba(95, 212, 255, .1);
+  --info-glow: rgba(95, 212, 255, .38);
+  --violet: var(--rail-1);
+  --violet-glow: rgba(167, 139, 250, .35);
+  --warn: #FFD166;
+  --warn-dim: rgba(255, 209, 102, .1);
+  --danger: #FF5F6D;
+  --danger-strong: #FF8A94;
+  --danger-dim: rgba(255, 95, 109, .1);
+  --danger-glow: rgba(255, 95, 109, .42);
   --severity-critical: var(--danger);
-  --severity-high: #E8803A;
-  --severity-medium: var(--warn);
-  --severity-low: #6B7C8F;
-  --font-ui: 'IBM Plex Sans', sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
-  --radius-input: 2px;
-  --radius-panel: 4px;
+  --severity-high: #FF9F4D;
+  --severity-medium: #FFE066;
+  --severity-low: #9C96C4;
+  --severity-unknown: #3A3358;
+
+  /* Type scale */
+  --text-2xs: 9.5px;
+  --text-xs: 10.5px;
+  --text-sm: 12px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 21px;
+  --text-xl: 27px;
+  --text-2xl: 37px;
+
+  --font-ui: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --radius-input: 12px;
+  --radius-panel: 18px;
+  --radius-chip: 8px;
   --ease: 160ms ease-out;
+  --ease-slow: 340ms cubic-bezier(.22, 1, .36, 1);
+
+  --border-gradient: linear-gradient(155deg, rgba(167, 139, 250, .5), rgba(232, 121, 249, .34) 30%, rgba(95, 212, 255, .18) 62%, rgba(46, 230, 168, .3));
+  --shadow-panel: 0 34px 80px rgba(0, 0, 0, .55), 0 0 44px rgba(124, 58, 237, .09), 0 4px 16px rgba(0, 0, 0, .4);
+  --shadow-float: 0 46px 110px rgba(0, 0, 0, .66), 0 0 60px rgba(124, 58, 237, .14);
 }

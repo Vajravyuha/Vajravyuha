@@ -20,11 +20,12 @@ function createSupervisor({
   let interval = null;
 
   // Wait for a restarted application to become healthy without blocking other deployments.
-  async function waitForHealthy(port) {
+  // healthPath comes from the deployment row; empty means port-probe mode.
+  async function waitForHealthy(port, healthPath) {
     const deadline = Date.now() + restartHealthTimeoutMs;
     do {
       try {
-        if (await healthCheck(port)) return true;
+        if (await healthCheck(port, { healthPath })) return true;
       } catch {
         // A failed health request is handled as an unhealthy result.
       }
@@ -61,7 +62,7 @@ function createSupervisor({
         transitionDeployment(store, deploymentId, STATUS.RUNNING, updates, { recovery: true });
       }
 
-      const healthy = Boolean(container.running && port && await healthCheck(port));
+      const healthy = Boolean(container.running && port && await healthCheck(port, { healthPath: deployment.healthPath || '' }));
       proxy.markHealthy(deploymentId, healthy);
     }
 
@@ -99,7 +100,7 @@ function createSupervisor({
         store.updateDeployment(deploymentId, { restartCount });
         try {
           await dockerRunner.restartContainer(deployment.containerId);
-          if (await waitForHealthy(deployment.port)) {
+          if (await waitForHealthy(deployment.port, deployment.healthPath || '')) {
             healthFailures.delete(deploymentId);
             failedRestarts.delete(deploymentId);
             proxy.markHealthy(deploymentId, true);
@@ -147,7 +148,7 @@ function createSupervisor({
 
       let healthy = false;
       try {
-        healthy = await healthCheck(deployment.port);
+        healthy = await healthCheck(deployment.port, { healthPath: deployment.healthPath || '' });
       } catch {
         healthy = false;
       }

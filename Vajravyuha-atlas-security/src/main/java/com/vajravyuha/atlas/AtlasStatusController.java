@@ -10,11 +10,24 @@ import jakarta.validation.Valid;
 import java.util.Map;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.beans.factory.annotation.Value;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 
 @RestController
 public class AtlasStatusController {
+    private static final Logger logger =
+            LoggerFactory.getLogger(AtlasStatusController.class);
+
     private final ScanService scanService;
+
+    // Maximum number of CRITICAL vulnerabilities tolerated for a PASSED verdict.
+    // Default 0 (current behaviour: any CRITICAL blocks). Raise only as an
+    // explicit, documented risk-acceptance decision.
+    @Value("${atlas.security.max-critical-vulnerabilities:0}")
+    private int maxCriticalVulnerabilities;
+
     public AtlasStatusController(ScanService scanService){
         this.scanService=scanService;
     }
@@ -61,11 +74,16 @@ public class AtlasStatusController {
     int mediumCount = result.getMediumCount();
     int lowCount = result.getLowCount();
 
-    String status = criticalCount > 0 ? "BLOCKED" : "PASSED";
+    String status = ScanGate.statusFor(criticalCount, maxCriticalVulnerabilities);
+    String message = ScanGate.messageFor(criticalCount, maxCriticalVulnerabilities);
 
-    String message = status.equals("BLOCKED")
-            ? "Deployment blocked due to critical vulnerabilities"
-            : "No critical vulnerabilities detected";
+    if (criticalCount > maxCriticalVulnerabilities) {
+        logger.warn("Scan for {} in {} BLOCKED: {} critical vulnerabilities exceed tolerance {}",
+                request.getAppName(), environment, criticalCount, maxCriticalVulnerabilities);
+    } else if (criticalCount > 0) {
+        logger.warn("Scan for {} in {} PASSED with tolerated risk: {} critical vulnerabilities (tolerance {})",
+                request.getAppName(), environment, criticalCount, maxCriticalVulnerabilities);
+    }
 
     ScanResponse response = new ScanResponse(
             request.getDeployId(),
@@ -76,7 +94,8 @@ public class AtlasStatusController {
             highCount,
             mediumCount,
             lowCount,
-            message
+            message,
+            result.getFindings()
         );
     return ResponseEntity.ok(response);
     }
@@ -101,11 +120,16 @@ public class AtlasStatusController {
     int mediumCount = result.getMediumCount();
     int lowCount = result.getLowCount();
 
-    String status = criticalCount > 0 ? "BLOCKED" : "PASSED";
+    String status = ScanGate.statusFor(criticalCount, maxCriticalVulnerabilities);
+    String message = ScanGate.messageFor(criticalCount, maxCriticalVulnerabilities);
 
-    String message = status.equals("BLOCKED")
-            ? "Deployment blocked due to critical vulnerabilities"
-            : "No critical vulnerabilities detected";
+    if (criticalCount > maxCriticalVulnerabilities) {
+        logger.warn("Scan for {} in {} BLOCKED: {} critical vulnerabilities exceed tolerance {}",
+                request.getAppName(), environment, criticalCount, maxCriticalVulnerabilities);
+    } else if (criticalCount > 0) {
+        logger.warn("Scan for {} in {} PASSED with tolerated risk: {} critical vulnerabilities (tolerance {})",
+                request.getAppName(), environment, criticalCount, maxCriticalVulnerabilities);
+    }
 
     ScanResponse response = new ScanResponse(
             request.getDeployId(),
@@ -116,7 +140,8 @@ public class AtlasStatusController {
             highCount,
             mediumCount,
             lowCount,
-            message
+            message,
+            result.getFindings()
         );
 
         return ResponseEntity.ok(response);

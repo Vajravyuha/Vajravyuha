@@ -54,9 +54,33 @@ NEXUS_AI/
 ├── core/                       # NEXUS Core deployment service
 ├── frontend/                   # Web dashboard
 ├── Vajravyuha-atlas-security/  # Atlas security service
+├── heimdall/                   # Heimdall (experimental, advisory) eBPF observer
+├── tests/                      # Heimdall Python test suite
+├── eval/                       # Heimdall evaluation harnesses
+├── data/                       # Recorded syscall dataset (130 runs) + summary
+├── results/                    # Measured evaluation reports
+├── tools/                      # Maintenance utilities
 ├── .gitignore
 └── README.md
 ```
+
+## Heimdall (experimental, advisory)
+
+NEXUS also contains **Heimdall**, an experimental eBPF syscall-telemetry observer for
+running deployments. It is **advisory only** — it never blocks, stops, or changes a
+deployment. Its retrained model **did not clear the pre-registered ship gate**
+(mean grouped F1 **0.739** vs required **≥ 0.85**; the live eBPF false-alarm criterion
+was **not measured** on the build machine), so the model is **not shipped** and the UI
+shows Heimdall as **EXPERIMENTAL / ADVISORY — telemetry only**.
+
+The Core↔Heimdall HTTP contract (`POST/GET /deployments/:id/heimdall/*`) is documented in
+`core/docs/contracts/heimdall.md`. The full record → retrain → gate protocol, the honest
+measured results, and the exact commands to measure the ship gate on a Linux host with
+root (`heimdall record`, `heimdall retrain-recorded`, `heimdall watch`, the live
+false-alarm test) are in `heimdall/README.md`. The earlier offline model is documented in
+`HEIMDALL.md`. Heimdall's collector and tables support **x86_64 and aarch64** (Kali Linux
+on ARM64 included); architecture is selected at runtime, and arm64 has a dedicated
+measured-once-honest section in `heimdall/README.md` (the recorded gate results remain x86_64).
 
 ## Vision
 

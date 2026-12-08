@@ -59,6 +59,26 @@ When the deployment is `RUNNING`, visit `http://localhost:3000/`. Use `GET /depl
 
 The Core route `PUT /applications/{appName}/secrets` forwards up to 50 string secrets to Atlas and returns only the app name and secret count. Deploy with `"useSecrets": true` to fetch that app's secrets after a passed scan and pass them to its container. Atlas must implement the proposed secrets endpoints described in `docs/contracts/atlas.md`; until then such a deployment fails closed. Core does not store secret values in SQLite or include them in deployment API responses.
 
+## Heimdall advisory telemetry (EXPERIMENTAL)
+
+Core also accepts advisory runtime telemetry from a separately operated
+`heimdall watch` process. Heimdall is **experimental and advisory only**:
+its verdicts never change a deployment's status, and an `INFECTED` verdict is
+a statistical resemblance signal, not a malware detection.
+
+- `POST /deployments/:id/heimdall/telemetry` — one syscall snapshot (kept in
+  memory, last 60 per deployment, lost on restart)
+- `POST /deployments/:id/heimdall/verdict` — final advisory verdict
+  (persisted in SQLite table `heimdall_verdicts`; idempotent on
+  deployment + timestamp)
+- `GET /deployments/:id/heimdall` — latest verdict + retained telemetry
+
+POST bodies for these routes are limited to 16 KB and unknown fields are
+rejected. The full contract, including field tables and example payloads, is
+in `docs/contracts/heimdall.md`. The retrained model has **not** cleared the
+ship gate, so Core only ever stores `UNCERTAIN` telemetry-only verdicts in
+practice; the UI labels the panel EXPERIMENTAL / ADVISORY.
+
 ## Registry mode
 
 Set `REGISTRY_ENABLED=true`, `REGISTRY_PUSH_HOST` and `REGISTRY_PULL_HOST` to the reachable registry hostnames. The local Docker daemon must be able to push to the push host, and Atlas must be able to pull from the pull host. Core scans a digest-pinned registry reference and runs the locally recorded immutable image ID.

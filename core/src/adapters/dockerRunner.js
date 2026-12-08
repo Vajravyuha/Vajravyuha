@@ -120,12 +120,13 @@ function createDockerRunner({ docker, dockerOptions } = {}) {
   }
 
   // Start a hardened container from an immutable image reference.
-  async function runContainer({ imageRef, port, labels = {}, env = {} }) {
+  async function runContainer({ imageRef, port, containerPort = 3000, labels = {}, env = {} }) {
+    const targetPort = `${containerPort}/tcp`;
     const container = await client.createContainer({
       Image: imageRef,
       Labels: { ...labels, vajravyuha: 'true' },
       Env: Object.entries(env).map(([name, value]) => `${name}=${String(value)}`),
-      ExposedPorts: { '3000/tcp': {} },
+      ExposedPorts: { [targetPort]: {} },
       HostConfig: {
         Memory: 256 * 1024 * 1024,
         CapDrop: ['ALL'],
@@ -133,7 +134,7 @@ function createDockerRunner({ docker, dockerOptions } = {}) {
         Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
         SecurityOpt: ['no-new-privileges:true'],
         PortBindings: {
-          '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: String(port) }]
+          [targetPort]: [{ HostIp: '127.0.0.1', HostPort: String(port) }]
         }
       }
     });
@@ -150,9 +151,11 @@ function createDockerRunner({ docker, dockerOptions } = {}) {
   // Return a limited inspection record without exposing Docker's full response.
   async function inspect(containerId) {
     const details = await client.getContainer(containerId).inspect();
-    const portBindings = details.NetworkSettings && details.NetworkSettings.Ports
-      ? details.NetworkSettings.Ports['3000/tcp']
-      : null;
+    const portsTable = details.NetworkSettings && details.NetworkSettings.Ports
+      ? details.NetworkSettings.Ports
+      : {};
+    const firstExposed = Object.keys(portsTable)[0];
+    const portBindings = firstExposed ? portsTable[firstExposed] : null;
     const hostPort = portBindings && portBindings[0]
       ? Number(portBindings[0].HostPort)
       : null;
@@ -170,6 +173,19 @@ function createDockerRunner({ docker, dockerOptions } = {}) {
   async function getEnvironment(containerId) {
     const details = await client.getContainer(containerId).inspect();
     return (details.Config && details.Config.Env) || [];
+  }
+
+  // Remove an image tag/id, treating an already-absent image as success.
+  async function removeImage(imageRef) {
+    try {
+      await client.getImage(imageRef).remove({ force: true });
+      return true;
+    } catch (error) {
+      const status = error && (error.statusCode || error.status);
+      if (status === 404) return true;
+      if (status === 409) return false; // image is in use by a container
+      throw error;
+    }
   }
 
   // Stop and remove a container, treating an already-removed container as stopped.
@@ -258,6 +274,7 @@ function createDockerRunner({ docker, dockerOptions } = {}) {
 
   return {
     buildImage,
+    removeImage,
     getImageId,
     pushImage,
     runContainer,

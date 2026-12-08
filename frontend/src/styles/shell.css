@@ -1,0 +1,57 @@
+/* Phase 1 shell: boot ceremony, ambient canvas, instrument chips, toasts */
+
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+.backdrop-canvas { position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: .8; }
+
+/* ---------- Boot overlay ---------- */
+.boot-overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: radial-gradient(ellipse at 50% 40%, rgba(16, 24, 33, .92), #05070B 78%); overflow: hidden; }
+.boot-grid { position: absolute; inset: -40%; background-image: linear-gradient(rgba(76, 201, 240, .06) 1px, transparent 1px), linear-gradient(90deg, rgba(76, 201, 240, .06) 1px, transparent 1px); background-size: 44px 44px; animation: boot-grid-drift 6s linear infinite; mask-image: radial-gradient(ellipse at center, black 30%, transparent 70%); -webkit-mask-image: radial-gradient(ellipse at center, black 30%, transparent 70%); }
+@keyframes boot-grid-drift { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(44px, 44px, 0); } }
+.boot-core { position: relative; display: flex; flex-direction: column; align-items: center; gap: 20px; }
+.boot-mark { filter: drop-shadow(0 0 26px rgba(53, 208, 127, .35)); }
+.boot-word { display: flex; gap: .32em; padding-left: .32em; color: var(--text-strong); font-size: 34px; font-weight: 600; letter-spacing: .34em; }
+.boot-word span { display: inline-block; text-shadow: 0 0 22px rgba(76, 201, 240, .35); }
+.boot-tag { color: var(--muted); font: 500 9px var(--font-mono); letter-spacing: .42em; padding-left: .42em; white-space: nowrap; }
+.boot-chips { display: flex; gap: 10px; margin-top: 6px; }
+.boot-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--line); border-radius: var(--radius-chip); background: rgba(17, 23, 30, .8); color: var(--text); font: 600 9px var(--font-mono); letter-spacing: .16em; }
+.boot-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent-glow); }
+.boot-rail { width: 150px; height: 1px; background: var(--line); overflow: hidden; margin-top: 4px; }
+.boot-rail span { display: block; width: 100%; height: 100%; background: linear-gradient(90deg, var(--info), var(--accent)); transform-origin: left center; }
+.boot-skip { position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%); color: var(--muted-2); font: 10px var(--font-mono); letter-spacing: .18em; text-transform: uppercase; }
+@media (max-width: 480px) { .boot-word { font-size: 26px; } .boot-chips { gap: 6px; } .boot-chip { padding: 4px 8px; letter-spacing: .1em; } }
+@media (prefers-reduced-motion: reduce) { .boot-overlay { display: none; } }
+
+/* ---------- Instrument health chips ---------- */
+.health-chip { position: relative; display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px; border: 1px solid var(--line); border-radius: var(--radius-chip); background: rgba(17, 23, 30, .65); color: var(--muted); font: 600 9.5px var(--font-mono); letter-spacing: .12em; transition: border-color .35s ease, background-color .35s ease, color .35s ease; }
+.health-name { color: #B8C6D2; font-weight: 600; }
+.health-state { color: var(--muted); }
+.health-led { position: relative; width: 7px; height: 7px; border-radius: 50%; background: #4A5A6C; transition: background-color .35s ease, box-shadow .35s ease; }
+.health-up { border-color: rgba(53, 208, 127, .34); background: var(--accent-dim); }
+.health-up .health-state { color: var(--accent); }
+.health-up .health-led { background: var(--accent); box-shadow: 0 0 9px var(--accent-glow); animation: led-pulse 2.4s ease-in-out infinite; }
+.health-down { border-color: rgba(229, 72, 77, .4); background: var(--danger-dim); }
+.health-down .health-state { color: var(--danger-strong); }
+.health-down .health-led { background: var(--danger); box-shadow: 0 0 9px var(--danger-glow); }
+.health-checking .health-led { background: var(--warn); box-shadow: 0 0 7px rgba(229, 169, 61, .4); animation: led-pulse 1.4s ease-in-out infinite; }
+.health-checking .health-state { color: var(--warn); }
+@keyframes led-pulse { 0%, 100% { box-shadow: 0 0 4px var(--accent-glow); } 50% { box-shadow: 0 0 12px var(--accent-glow); } }
+
+/* ---------- Status dots ---------- */
+.status-dot { display: inline-block; width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: #607182; vertical-align: middle; transition: background-color .3s ease; }
+.health-up .status-dot, .status-running .status-dot, .dot-good { background: var(--accent); }
+.status-blocked .status-dot, .status-failed .status-dot { background: var(--danger); }
+.status-pending .status-dot, .status-building .status-dot, .status-scanning .status-dot, .status-starting .status-dot { background: var(--warn); }
+
+/* ---------- Toasts ---------- */
+.toast-stack { position: fixed; z-index: 60; top: 62px; right: max(14px, calc((100vw - 1280px) / 2)); display: grid; gap: 8px; width: min(340px, calc(100vw - 28px)); }
+@media (max-width: 768px) { .toast-stack { top: 58px; right: 10px; width: min(320px, calc(100vw - 20px)); } }
+.toast { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-bright); border-left-width: 3px; border-radius: var(--radius-input); background: rgba(19, 26, 34, .92); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--shadow-float); font-size: 12px; color: var(--text); }
+.toast-dot { margin-top: 4px; width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--info); box-shadow: 0 0 8px var(--info-glow); }
+.toast-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.toast-body strong { font-weight: 600; color: var(--text-strong); }
+.toast-body span { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.toast-success { border-left-color: var(--accent); } .toast-success .toast-dot { background: var(--accent); box-shadow: 0 0 8px var(--accent-glow); }
+.toast-info { border-left-color: var(--info); }
+.toast-warn { border-left-color: var(--warn); } .toast-warn .toast-dot { background: var(--warn); }
+.toast-danger { border-left-color: var(--danger); } .toast-danger .toast-dot { background: var(--danger); box-shadow: 0 0 8px var(--danger-glow); }

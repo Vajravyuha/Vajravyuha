@@ -1,8 +1,12 @@
-
-# Dependencies
+.env
+*.db
 node_modules/
-**/node_modules/
-
-# macOS files
+target/
+dist/
+.venv/
+__pycache__/
 .DS_Store
-**/.DS_Store
+results/
+data/
+*.orig
+*.rej

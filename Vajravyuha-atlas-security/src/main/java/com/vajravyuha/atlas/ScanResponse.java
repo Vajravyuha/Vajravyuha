@@ -1,5 +1,7 @@
 package com.vajravyuha.atlas;
 
+import java.util.List;
+
 public class ScanResponse {
 
     private String deployId;
@@ -13,6 +15,7 @@ public class ScanResponse {
     private int lowCount;
 
     private String message;
+    private final List<Finding> findings;
 
     public ScanResponse(
             String deployId,
@@ -24,6 +27,20 @@ public class ScanResponse {
             int mediumCount,
             int lowCount,
             String message) {
+        this(deployId, appName, environment, status, criticalCount, highCount, mediumCount, lowCount, message, List.of());
+    }
+
+    public ScanResponse(
+            String deployId,
+            String appName,
+            String environment,
+            String status,
+            int criticalCount,
+            int highCount,
+            int mediumCount,
+            int lowCount,
+            String message,
+            List<Finding> findings) {
 
         this.deployId = deployId;
         this.appName = appName;
@@ -34,6 +51,7 @@ public class ScanResponse {
         this.mediumCount = mediumCount;
         this.lowCount = lowCount;
         this.message = message;
+        this.findings = findings == null ? List.of() : List.copyOf(findings);
     }
 
     public String getDeployId() {
@@ -70,5 +88,9 @@ public class ScanResponse {
 
     public String getMessage() {
         return message;
+    }
+
+    public List<Finding> getFindings() {
+        return findings;
     }
 }

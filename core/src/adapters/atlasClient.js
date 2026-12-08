@@ -1,4 +1,5 @@
 const { redact } = require("../utils/redact");
+const { normalizeFindings } = require("../utils/findings");
 
 // Create the HTTP-only client that talks to the Atlas API.
 function createAtlasClient({
@@ -206,7 +207,7 @@ function createAtlasClient({
           message: "Atlas returned an invalid PASSED verdict",
         };
       }
-      return { verdict: "PASSED" };
+      return { verdict: "PASSED", findings: normalizeFindings(result.body.findings) };
     }
 
     const countNames = [
@@ -240,6 +241,7 @@ function createAtlasClient({
           : "Deployment blocked by Atlas",
         [token],
       ),
+      findings: normalizeFindings(result.body.findings),
     };
   }
 

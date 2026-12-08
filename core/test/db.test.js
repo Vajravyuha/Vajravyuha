@@ -123,3 +123,32 @@ test('listDeployments clamps the limit', () => {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('createDeployment persists an explicit healthPath and leaves it null otherwise', () => {
+  const { directory, dbPath } = makeTempDatabasePath();
+  try {
+    const store = createStore(dbPath);
+    store.createDeployment({ id: 'dep_hp1', appName: 'app', environment: 'test', commitSha: 'abc1234', healthPath: '/readyz' });
+    assert.equal(store.getDeployment('dep_hp1').healthPath, '/readyz');
+    store.createDeployment({ id: 'dep_hp2', appName: 'app', environment: 'test', commitSha: 'abc1234' });
+    assert.equal(store.getDeployment('dep_hp2').healthPath, null);
+    store.close();
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('legacy databases gain health_path via migration and keep working', () => {
+  const { directory, dbPath } = makeTempDatabasePath();
+  try {
+    createLegacyDatabase(dbPath);
+    const store = createStore(dbPath);
+    const row = store.getDeployment('dep_legacy');
+    assert.equal(row.healthPath, null);
+    store.createDeployment({ id: 'dep_hp3', appName: 'app', environment: 'test', commitSha: 'abc1234', healthPath: '/healthz' });
+    assert.equal(store.getDeployment('dep_hp3').healthPath, '/healthz');
+    store.close();
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

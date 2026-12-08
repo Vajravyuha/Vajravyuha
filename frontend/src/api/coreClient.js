@@ -1,9 +1,7 @@
 const CORE_URL = (
-  import.meta.env.VITE_CORE_URL || "http://localhost:8090"
+  import.meta.env.VITE_CORE_URL || "http://localhost:8080"
 ).replace(/\/+$/, "");
 const API_KEY = import.meta.env.VITE_CORE_API_KEY || "";
-console.log("CORE_URL:", CORE_URL);
-console.log("API_KEY configured:", Boolean(API_KEY));
 async function request(
   path,
   { signal, method = "GET", body, health = false } = {},
@@ -58,6 +56,8 @@ export const coreClient = {
       method: "POST",
       signal,
     }),
+  getHeimdall: (id, signal) =>
+    request(`/deployments/${encodeURIComponent(id)}/heimdall`, { signal }),
   getLogs: async (id, signal) => {
     const result = await request(
       `/deployments/${encodeURIComponent(id)}/logs`,

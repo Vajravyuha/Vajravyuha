@@ -39,7 +39,7 @@ test('scan returns PASSED only for a matching zero-critical response', async () 
     status: 'PASSED',
     criticalCount: 0
   }));
-  assert.deepEqual(await client.scan(scanRequest), { verdict: 'PASSED' });
+  assert.deepEqual(await client.scan(scanRequest), { verdict: 'PASSED', findings: [] });
 });
 
 // Verify a matching BLOCKED response keeps all four vulnerability counts.
@@ -56,7 +56,8 @@ test('scan returns BLOCKED with validated counts', async () => {
   assert.deepEqual(await client.scan(scanRequest), {
     verdict: 'BLOCKED',
     counts: { criticalCount: 1, highCount: 2, mediumCount: 3, lowCount: 5 },
-    message: 'Policy blocked the image'
+    message: 'Policy blocked the image',
+    findings: []
   });
 });
 
@@ -151,7 +152,7 @@ test('scan retries HTTP 5xx once', async () => {
       criticalCount: 0
     });
   });
-  assert.deepEqual(await client.scan(scanRequest), { verdict: 'PASSED' });
+  assert.deepEqual(await client.scan(scanRequest), { verdict: 'PASSED', findings: [] });
   assert.equal(calls, 2);
 });
 

@@ -13,8 +13,11 @@ const {
   createRedactingLogger,
   safeErrorMessage
 } = require('../utils/redact');
-const { checkHealth } = require('./health');
+const fs = require('node:fs');
+const { checkHealth, diagnoseHealth } = require('./health');
 const { createGitService } = require('./git');
+const { createBuildpackRunner } = require('../adapters/buildpackRunner');
+const { serializeFindings } = require('../utils/findings');
 
 // Find the first currently unused local TCP port at or above the requested start.
 async function findFreePort(startPort = 4001) {
@@ -34,12 +37,12 @@ async function findFreePort(startPort = 4001) {
   throw new Error('No free host port is available');
 }
 
-// Poll an application health endpoint until it succeeds or the deadline expires.
-async function waitForHealth(port, healthCheck, timeoutMs, pollIntervalMs, sleep) {
+// Poll an application health endpoint (or port probe) until it succeeds or the deadline expires.
+async function waitForHealth(port, healthCheck, timeoutMs, pollIntervalMs, sleep, healthPath = '') {
   const deadline = Date.now() + timeoutMs;
   do {
     try {
-      if (await healthCheck(port)) return true;
+      if (await healthCheck(port, { healthPath })) return true;
     } catch {
       // A thrown health check is treated like an unhealthy response.
     }
@@ -48,6 +51,25 @@ async function waitForHealth(port, healthCheck, timeoutMs, pollIntervalMs, sleep
     await sleep(Math.min(pollIntervalMs, remaining));
   } while (Date.now() <= deadline);
   return false;
+}
+
+// Validate an optional health path: must start with '/', carry no query or fragment,
+// and must not traverse anywhere. Empty (or omitted) selects the Railway/Vercel-style
+// port probe: the deployment is healthy when the container port accepts connections,
+// so repos without a health endpoint still deploy.
+function normalizeHealthPath(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value !== 'string') {
+    const error = new Error('healthPath must be a string');
+    error.reason = 'INVALID_HEALTH_PATH';
+    throw error;
+  }
+  if (!value.startsWith('/') || value.includes('?') || value.includes('#') || value.includes('..')) {
+    const error = new Error(`Invalid healthPath: ${value.slice(0, 100)}`);
+    error.reason = 'INVALID_HEALTH_PATH';
+    throw error;
+  }
+  return value;
 }
 
 // Choose the single Atlas image reference, optionally pushing to the configured registry.
@@ -71,6 +93,7 @@ function createOrchestrator({
   config,
   gitService = createGitService(),
   healthCheck = checkHealth,
+  buildpackRunner = createBuildpackRunner(),
   findPort = findFreePort,
   proxy = null,
   logger = console,
@@ -102,14 +125,18 @@ function createOrchestrator({
       commitSha: deploymentRequest.commitSha,
       repoUrl: deploymentRequest.repoUrl || null,
       branch: deploymentRequest.branch || null,
-      requestedBy: deploymentRequest.requestedBy
+      containerPort: deploymentRequest.containerPort || null,
+      requestedBy: deploymentRequest.requestedBy,
+      healthPath: deploymentRequest.healthPath || null
     });
     void runPipeline(id, {
       repoUrl: deploymentRequest.repoUrl || null,
       branch: deploymentRequest.branch || 'main',
       contextDir: deploymentRequest.contextDir,
       envVars: deploymentRequest.envVars,
-      useSecrets: deploymentRequest.useSecrets
+      useSecrets: deploymentRequest.useSecrets,
+      healthPath: deploymentRequest.healthPath,
+      containerPort: deploymentRequest.containerPort || null
     }).catch(() => {});
     return { allowed: true, id };
   }
@@ -131,6 +158,7 @@ function createOrchestrator({
     let secrets = null;
     let runEnvironment = null;
     let containerId = null;
+    let cloneHasDockerfile;
 
     try {
       let deployment = store.getDeployment(id);
@@ -144,6 +172,7 @@ function createOrchestrator({
       let contextDirectory;
       if (isRepoDeployment) {
         const clone = await gitService.cloneRepo(requestOptions.repoUrl, requestOptions.branch, id);
+        cloneHasDockerfile = clone.hasDockerfile;
         contextDirectory = clone.dir;
         deployment = store.updateDeployment(id, { commitSha: clone.commitSha });
         safeLogger.info(`Deployment ${id} checked out ${clone.commitSha}`);
@@ -153,8 +182,28 @@ function createOrchestrator({
           : path.resolve(__dirname, '..', '..', requestOptions.contextDir || 'samples/hello-app');
       }
 
+      // Fail fast on a bad healthPath before any building happens.
+      const healthPath = normalizeHealthPath(requestOptions.healthPath);
+
       const imageTag = `vajravyuha/${deployment.appName}:${deployment.id}`;
-      await dockerRunner.buildImage(contextDirectory, imageTag);
+      const hasDockerfile = isRepoDeployment
+        ? cloneHasDockerfile !== false
+        : fs.existsSync(path.join(contextDirectory, 'Dockerfile'));
+      const buildStrategy = hasDockerfile ? 'dockerfile' : 'buildpack';
+      safeLogger.info(`Deployment ${id} build strategy: ${buildStrategy}`);
+      try {
+        if (hasDockerfile) {
+          await dockerRunner.buildImage(contextDirectory, imageTag);
+        } else {
+          await buildpackRunner.buildImage(contextDirectory, imageTag);
+        }
+      } catch (buildError) {
+        // A failed build can leave a dangling tag; drop it if the runner supports it.
+        if (typeof dockerRunner.removeImage === 'function') {
+          await dockerRunner.removeImage(imageTag).catch(() => {});
+        }
+        throw buildError;
+      }
       // The checkout is only needed while Docker builds the image.
       await cleanupWorkspace();
       if (cancelled.has(id)) return store.getDeployment(id);
@@ -177,6 +226,12 @@ function createOrchestrator({
       });
       if (cancelled.has(id)) return store.getDeployment(id);
 
+      // Persist the (bounded, sanitized) findings reported by Atlas, PASSED or BLOCKED.
+      try {
+        store.updateDeployment(id, { findings: serializeFindings(scan && scan.findings) });
+      } catch {
+        safeLogger.warn(`Deployment ${id}: could not store Atlas findings`);
+      }
       if (scan && scan.verdict === 'BLOCKED') {
         const counts = scan.counts || {};
         return transitionDeployment(store, id, STATUS.BLOCKED, {
@@ -208,9 +263,13 @@ function createOrchestrator({
       }
       if (cancelled.has(id)) return store.getDeployment(id);
 
+      // The application tells us which port it listens on (default 3000);
+      // Core publishes that port and injects PORT accordingly.
+      const containerPort = deployment.containerPort || 3000;
       runEnvironment = {
         ...(requestOptions.envVars || {}),
-        ...(secrets || {})
+        ...(secrets || {}),
+        PORT: String(containerPort)
       };
       transitionDeployment(store, id, STATUS.STARTING);
       safeLogger.info(`Deployment ${id} is starting`);
@@ -220,6 +279,7 @@ function createOrchestrator({
       const startedContainer = await dockerRunner.runContainer({
         imageRef: imageId,
         port,
+        containerPort,
         labels: { vajravyuha: 'true', deployId: id },
         env: runEnvironment
       });
@@ -240,7 +300,8 @@ function createOrchestrator({
         healthCheck,
         healthTimeoutMs,
         healthPollIntervalMs,
-        sleep
+        sleep,
+        healthPath
       );
       if (!healthy) {
         let lines = [];
@@ -249,7 +310,24 @@ function createOrchestrator({
         } catch {
           lines = [];
         }
-        const reason = redact(`Health check failed after 30 seconds. Container logs: ${lines.join('\n')}`, sensitiveValues);
+        // Distinguish WHY the health check failed so the operator knows what to fix.
+        let diagnosis = healthPath
+          ? { reason: 'HEALTH_CHECK_FAILED', detail: `GET ${healthPath} did not become healthy` }
+          : { reason: 'NOT_LISTENING', detail: 'the container port did not accept connections' };
+        try {
+          diagnosis = await diagnoseHealth({
+            port,
+            containerId,
+            healthPath,
+            inspect: (cid) => dockerRunner.inspect(cid)
+          });
+        } catch {
+          // keep the default diagnosis
+        }
+        const reason = redact(
+          `${diagnosis.reason}: ${diagnosis.detail}. Health timeout after ${Math.round(healthTimeoutMs / 1000)} seconds. Container logs: ${lines.join('\n')}`,
+          sensitiveValues
+        );
         await dockerRunner.stop(containerId).catch(() => {});
         return failDeployment(id, reason, sensitiveValues);
       }
@@ -344,4 +422,4 @@ function createOrchestrator({
   return { createDeployment, runPipeline, stop, getLogs };
 }
 
-module.exports = { createOrchestrator, getScanImageRef, findFreePort, waitForHealth };
+module.exports = { createOrchestrator, getScanImageRef, findFreePort, waitForHealth, normalizeHealthPath };

@@ -1,5 +1,6 @@
 const Database = require('better-sqlite3');
 const { STATUS } = require('../domain/states');
+const { parseFindings } = require('../utils/findings');
 
 const COLUMN_NAMES = Object.freeze({
   appName: 'app_name',
@@ -15,11 +16,14 @@ const COLUMN_NAMES = Object.freeze({
   port: 'port',
   containerId: 'container_id',
   reason: 'reason',
+  containerPort: 'container_port',
+  healthPath: 'health_path',
   criticalCount: 'critical_count',
   highCount: 'high_count',
   mediumCount: 'medium_count',
   lowCount: 'low_count',
   restartCount: 'restart_count',
+  findings: 'findings',
   createdAt: 'created_at',
   updatedAt: 'updated_at'
 });
@@ -40,6 +44,8 @@ function mapRow(row) {
     imageId: row.image_id,
     scanImageRef: row.scan_image_ref,
     port: row.port,
+    containerPort: row.container_port,
+    healthPath: row.health_path,
     containerId: row.container_id,
     reason: row.reason,
     criticalCount: row.critical_count,
@@ -47,6 +53,7 @@ function mapRow(row) {
     mediumCount: row.medium_count,
     lowCount: row.low_count,
     restartCount: row.restart_count,
+    findings: parseFindings(row.findings),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -75,6 +82,7 @@ function createStore(dbPath) {
       image_id TEXT,
       scan_image_ref TEXT,
       port INTEGER,
+      container_port INTEGER,
       container_id TEXT,
       reason TEXT,
       critical_count INTEGER,
@@ -82,11 +90,31 @@ function createStore(dbPath) {
       medium_count INTEGER,
       low_count INTEGER,
       restart_count INTEGER NOT NULL DEFAULT 0,
+      findings TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS deployments_status_created_idx
       ON deployments(status, created_at);
+    CREATE TABLE IF NOT EXISTS heimdall_verdicts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      deployment_id TEXT NOT NULL REFERENCES deployments(id),
+      timestamp TEXT NOT NULL,
+      verdict TEXT NOT NULL CHECK (verdict IN ('CLEAN', 'INFECTED', 'UNCERTAIN')),
+      reason TEXT NOT NULL,
+      infected_probability REAL,
+      threshold_used REAL,
+      total_syscalls INTEGER NOT NULL DEFAULT 0,
+      model_version TEXT NOT NULL,
+      experimental INTEGER NOT NULL CHECK (experimental = 1),
+      advisory INTEGER NOT NULL CHECK (advisory = 1),
+      window_seconds REAL,
+      uncertainty_checks_fired TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      UNIQUE (deployment_id, timestamp)
+    );
+    CREATE INDEX IF NOT EXISTS heimdall_verdicts_deployment_idx
+      ON heimdall_verdicts(deployment_id, id DESC);
   `);
 
   // Add the repository columns to a core.db file that was created by an older Core.
@@ -99,14 +127,23 @@ function createStore(dbPath) {
   if (!existingColumns.has(COLUMN_NAMES.branch)) {
     database.exec(`ALTER TABLE deployments ADD COLUMN ${COLUMN_NAMES.branch} TEXT`);
   }
+  if (!existingColumns.has(COLUMN_NAMES.findings)) {
+    database.exec(`ALTER TABLE deployments ADD COLUMN ${COLUMN_NAMES.findings} TEXT`);
+  }
+  if (!existingColumns.has(COLUMN_NAMES.containerPort)) {
+    database.exec(`ALTER TABLE deployments ADD COLUMN ${COLUMN_NAMES.containerPort} INTEGER`);
+  }
+  if (!existingColumns.has(COLUMN_NAMES.healthPath)) {
+    database.exec(`ALTER TABLE deployments ADD COLUMN ${COLUMN_NAMES.healthPath} TEXT`);
+  }
 
   const insert = database.prepare(`
     INSERT INTO deployments (
       id, app_name, environment, commit_sha, repo_url, branch, requested_by, status,
-      restart_count, created_at, updated_at
+      container_port, health_path, restart_count, created_at, updated_at
     ) VALUES (
       @id, @appName, @environment, @commitSha, @repoUrl, @branch, @requestedBy, @status,
-      0, @createdAt, @updatedAt
+      @containerPort, @healthPath, 0, @createdAt, @updatedAt
     )
   `);
   const selectById = database.prepare('SELECT * FROM deployments WHERE id = ?');
@@ -131,6 +168,8 @@ function createStore(dbPath) {
       commitSha: deployment.commitSha || '',
       repoUrl: deployment.repoUrl || null,
       branch: deployment.branch || null,
+      containerPort: deployment.containerPort || null,
+      healthPath: deployment.healthPath || null,
       requestedBy: deployment.requestedBy || 'core',
       status: STATUS.PENDING,
       createdAt: now,
@@ -181,6 +220,75 @@ function createStore(dbPath) {
     return selectRecent.all(safeLimit).map(mapRow);
   }
 
+  const insertVerdict = database.prepare(`
+    INSERT INTO heimdall_verdicts (
+      deployment_id, timestamp, verdict, reason, infected_probability, threshold_used,
+      total_syscalls, model_version, experimental, advisory, window_seconds,
+      uncertainty_checks_fired, created_at
+    ) VALUES (
+      @deploymentId, @timestamp, @verdict, @reason, @infectedProbability, @thresholdUsed,
+      @totalSyscalls, @modelVersion, 1, 1, @windowSeconds,
+      @uncertaintyChecksFired, @createdAt
+    )
+    ON CONFLICT (deployment_id, timestamp) DO NOTHING
+  `);
+  const selectLatestVerdict = database.prepare(
+    'SELECT * FROM heimdall_verdicts WHERE deployment_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1'
+  );
+
+  // Convert a verdict row to the camel-case shape used by the API.
+  function mapVerdictRow(row) {
+    if (!row) return null;
+    let fired = [];
+    try {
+      const parsed = JSON.parse(row.uncertainty_checks_fired || '[]');
+      if (Array.isArray(parsed)) fired = parsed.filter((entry) => typeof entry === 'string');
+    } catch {
+      fired = [];
+    }
+    return {
+      deploymentId: row.deployment_id,
+      timestamp: row.timestamp,
+      verdict: row.verdict,
+      reason: row.reason,
+      infectedProbability: row.infected_probability,
+      thresholdUsed: row.threshold_used,
+      totalSyscalls: row.total_syscalls,
+      modelVersion: row.model_version,
+      experimental: true,
+      advisory: true,
+      windowSeconds: row.window_seconds,
+      uncertaintyChecksFired: fired,
+      createdAt: row.created_at
+    };
+  }
+
+  // Insert a verdict idempotently on (deployment_id, timestamp).
+  // Returns { inserted: boolean }.
+  function insertHeimdallVerdict(verdict) {
+    const result = insertVerdict.run({
+      deploymentId: verdict.deploymentId,
+      timestamp: verdict.timestamp,
+      verdict: verdict.verdict,
+      reason: verdict.reason,
+      infectedProbability: verdict.infectedProbability ?? null,
+      thresholdUsed: verdict.thresholdUsed ?? null,
+      totalSyscalls: verdict.totalSyscalls,
+      modelVersion: verdict.modelVersion,
+      windowSeconds: verdict.windowSeconds ?? null,
+      uncertaintyChecksFired: JSON.stringify(Array.isArray(verdict.uncertaintyChecksFired)
+        ? verdict.uncertaintyChecksFired.map(String).slice(0, 10)
+        : []),
+      createdAt: new Date().toISOString()
+    });
+    return { inserted: result.changes === 1 };
+  }
+
+  // Return the most recent verdict for one deployment, or null.
+  function getLatestHeimdallVerdict(deploymentId) {
+    return mapVerdictRow(selectLatestVerdict.get(deploymentId));
+  }
+
   // Close the SQLite connection during a graceful Core shutdown.
   function close() {
     database.close();
@@ -194,6 +302,8 @@ function createStore(dbPath) {
     getInProgressDeployments,
     getDeploymentsByStatus,
     listDeployments,
+    insertHeimdallVerdict,
+    getLatestHeimdallVerdict,
     close
   };
 }

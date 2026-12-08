@@ -75,7 +75,19 @@ paths:
                     mediumCount: 3
                     lowCount: 5
                     message: Deployment blocked due to critical vulnerabilities
-
+                passedWithTolerance:
+                  summary: Passed inside an explicitly raised CRITICAL tolerance
+                  description: Only when the operator sets atlas.security.max-critical-vulnerabilities (ATLAS_MAX_CRITICAL_VULNERABILITIES) above zero. The message records the risk acceptance; it never claims the image is clean.
+                  value:
+                    deployId: dep_8f3a21
+                    appName: payment-gateway
+                    environment: production
+                    status: PASSED
+                    criticalCount: 3
+                    highCount: 2
+                    mediumCount: 3
+                    lowCount: 5
+                    message: "Accepted with risk: 3 critical vulnerabilities within the configured tolerance of 10"
         '400':
           description: Invalid request or malformed JSON
           content:
@@ -318,6 +330,40 @@ components:
           minimum: 0
         message:
           type: string
+          description: Human-readable verdict rationale. "No critical vulnerabilities detected" and "Deployment blocked due to critical vulnerabilities" are unchanged; when a scan passes inside a raised atlas.security.max-critical-vulnerabilities tolerance the message is "Accepted with risk: N critical vulnerabilities within the configured tolerance of M".
+        findings:
+          type: array
+          maxItems: 10
+          description: Most severe Trivy findings (critical first), at most 10. Omitted-count clients may ignore this field.
+          items:
+            $ref: '#/components/schemas/Finding'
+
+    Finding:
+      type: object
+      required:
+        - id
+        - package
+        - severity
+        - fixedVersion
+      properties:
+        id:
+          type: string
+          example: CVE-2024-12345
+        package:
+          type: string
+          example: openssl
+        severity:
+          type: string
+          enum:
+            - CRITICAL
+            - HIGH
+            - MEDIUM
+            - LOW
+            - UNKNOWN
+        fixedVersion:
+          type: string
+          description: Fixed version reported by Trivy, or an empty string when unknown.
+          example: 3.0.13
 
     ScanError:
       type: object

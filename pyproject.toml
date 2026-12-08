@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heimdall-detector"
+version = "0.2.0"
+description = "Alert-only Linux syscall-count behavior detector"
+requires-python = ">=3.10"
+dependencies = [
+  "scikit-learn==1.9.1",
+  "pandas==2.2.3",
+  "numpy==2.3.5",
+  "scipy==1.17.1",
+  "joblib==1.5.3",
+  "jsonschema==4.26.0",
+]
+
+[project.scripts]
+heimdall = "heimdall.cli:main"
+
+[tool.setuptools]
+packages = ["heimdall", "heimdall.adapters"]
+
+[tool.setuptools.package-data]
+heimdall = ["schema/*.json"]

@@ -7,9 +7,17 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 @Service
@@ -25,6 +33,19 @@ public class AtlasScanService implements ScanService {
 
     @Value("${atlas.scan.trivy-path}")
     private String trivyPath;
+
+    // Count only vulnerabilities that have a fix available. Default true:
+    // unfixable CVEs are noise for gating purposes, and operators can opt
+    // out entirely with atlas.scan.ignore-unfixed=false.
+    @Value("${atlas.scan.ignore-unfixed:true}")
+    private boolean ignoreUnfixed;
+
+    // Operator-owned .trivyignore (one CVE ID per line, optional
+    // "# exp:YYYY-MM-DD" expiry). Loaded only from this configured path;
+    // a .trivyignore inside the scanned repository is deliberately NOT
+    // honored, because the scanned party must never control the gate.
+    @Value("${atlas.scan.trivy-ignore-file:}")
+    private String trivyIgnoreFile;
 
     @Override
     public ScanResult scanApplication(String appName, String environment) {
@@ -48,13 +69,21 @@ public class AtlasScanService implements ScanService {
         );
     }
 
+        String ignoreFile = trivyIgnoreFile == null ? "" : trivyIgnoreFile.trim();
+        if (!ignoreFile.isEmpty() && !Files.isRegularFile(Path.of(ignoreFile))) {
+            // Fail fast and loudly: scanning without the operator's ignore
+            // file would silently change the gate, which must never happen.
+            throw new ScanException(
+                    "INTERNAL_ERROR",
+                    "Configured atlas.scan.trivy-ignore-file is not a readable file",
+                    deployId
+            );
+        }
+        if (!ignoreFile.isEmpty()) {
+            logger.warn("Trivy ignore file in effect for this scan: {} (operator-configured)", ignoreFile);
+        }
         ProcessBuilder processBuilder = new ProcessBuilder(
-                trivyPath,
-                "image",
-                "--scanners", "vuln",
-                "--format", "json",
-                "--timeout", "2m",
-                image
+                trivyImageArgs(trivyPath, image, ignoreFile, ignoreUnfixed)
         );
 
         processBuilder.redirectErrorStream(false);
@@ -127,6 +156,7 @@ public class AtlasScanService implements ScanService {
                 int highCount = countVulnerabilities(report, "HIGH");
                 int mediumCount = countVulnerabilities(report, "MEDIUM");
                 int lowCount = countVulnerabilities(report, "LOW");
+                List<Finding> findings = extractFindings(report);
 
                 logger.info(
                         "Image scan results for {}: CRITICAL={}, HIGH={}, MEDIUM={}, LOW={}",
@@ -137,7 +167,8 @@ public class AtlasScanService implements ScanService {
                         criticalCount,
                         highCount,
                         mediumCount,
-                        lowCount
+                        lowCount,
+                        findings
                 );
 
             } finally {
@@ -170,6 +201,43 @@ public class AtlasScanService implements ScanService {
         }
     }
 
+    // Rank severities so the most severe findings are reported first.
+    private static int severityRank(String severity) {
+        if (severity == null) {
+            return 0;
+        }
+        switch (severity.toUpperCase(Locale.ROOT)) {
+            case "CRITICAL": return 4;
+            case "HIGH": return 3;
+            case "MEDIUM": return 2;
+            case "LOW": return 1;
+            default: return 0;
+        }
+    }
+
+    // Collect at most 10 findings, most severe first, for the deployment UI.
+    static List<Finding> extractFindings(JsonNode report) {
+        List<Finding> all = new ArrayList<>();
+
+        for (JsonNode result : report.path("Results")) {
+            JsonNode vulnerabilities = result.path("Vulnerabilities");
+            for (JsonNode vulnerability : vulnerabilities) {
+                String id = vulnerability.path("VulnerabilityID").asText("");
+                String pkg = vulnerability.path("PkgName").asText("");
+                String severity = vulnerability.path("Severity").asText("UNKNOWN").toUpperCase(Locale.ROOT);
+                String fixedVersion = vulnerability.path("FixedVersion").asText("");
+                all.add(new Finding(id, pkg, severity, fixedVersion));
+            }
+        }
+
+        all.sort(Comparator
+                .comparingInt((Finding f) -> severityRank(f.getSeverity())).reversed()
+                .thenComparing(Finding::getId)
+                .thenComparing(Finding::getPackage));
+
+        return all.size() > 10 ? new ArrayList<>(all.subList(0, 10)) : all;
+    }
+
     private int countVulnerabilities(JsonNode report, String severity) {
 
         int count = 0;
@@ -188,5 +256,29 @@ public class AtlasScanService implements ScanService {
         }
 
         return count;
+    }
+
+    // Build the Trivy argument list for an image scan. Package-private and
+    // static so unit tests can pin the exact CLI surface.
+    static List<String> trivyImageArgs(String trivyPath, String image, String ignoreFile, boolean ignoreUnfixed) {
+        List<String> args = new ArrayList<>();
+        args.add(trivyPath);
+        args.add("image");
+        args.add("--scanners");
+        args.add("vuln");
+        args.add("--format");
+        args.add("json");
+        args.add("--timeout");
+        args.add("2m");
+        if (ignoreUnfixed) {
+            // Only vulnerabilities with a fix available count toward the gate.
+            args.add("--ignore-unfixed");
+        }
+        if (ignoreFile != null && !ignoreFile.isBlank()) {
+            args.add("--ignorefile");
+            args.add(ignoreFile.trim());
+        }
+        args.add(image);
+        return args;
     }
 }

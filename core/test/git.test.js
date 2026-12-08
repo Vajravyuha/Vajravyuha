@@ -120,14 +120,54 @@ test('cloneRepo maps a git timeout to CLONE_TIMEOUT', async () => {
   );
 });
 
-// Verify a checkout without a root Dockerfile is reported and cleaned up.
-test('cloneRepo reports NO_DOCKERFILE and removes the checkout', async () => {
+// Verify a checkout without a root Dockerfile no longer fails: it is reported for the buildpack path.
+test('cloneRepo succeeds without a Dockerfile and reports hasDockerfile=false', async () => {
   const fake = makeFakeExecFile(successfulGitHandler({ dockerfile: null }));
+  const { git, workspacesDir } = await makeService(fake);
+
+  const result = await git.cloneRepo('https://github.com/example/app.git', 'main', 'dep_abc123');
+  assert.equal(result.hasDockerfile, false);
+  assert.equal(result.commitSha, CLONED_SHA);
+  await fs.access(path.join(workspacesDir, 'dep_abc123')); // checkout is kept for pack build
+});
+
+// Verify child processes receive a minimal environment without Core secrets.
+test('cloneRepo passes a minimal environment to git children', async () => {
+  const fake = makeFakeExecFile(successfulGitHandler());
+  const { git } = await makeService(fake);
+
+  process.env.CORE_API_KEY = 'test-super-secret-key';
+  try {
+    await git.cloneRepo('https://github.com/example/app.git', 'main', 'dep_abc123');
+  } finally {
+    delete process.env.CORE_API_KEY;
+  }
+  const env = fake.calls[0].options.env;
+  assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
+  assert.equal(env.CORE_API_KEY, undefined);
+  assert.equal(env.PATH, process.env.PATH);
+});
+
+// Verify a checkout containing a symlink that escapes it is rejected and removed.
+test('cloneRepo rejects symlinks that resolve outside the checkout', async () => {
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'vajravyuha-outside-'));
+  await fs.writeFile(path.join(outside, 'secret.txt'), 'outside');
+  const fake = makeFakeExecFile(async ({ args }) => {
+    if (args[0] === 'clone') {
+      const directory = args[args.length - 1];
+      await fs.mkdir(directory, { recursive: true });
+      await fs.writeFile(path.join(directory, 'Dockerfile'), 'FROM node:20-alpine\n');
+      await fs.symlink(path.join(outside, 'secret.txt'), path.join(directory, 'leak.txt'));
+      return { stdout: '' };
+    }
+    return { stdout: `${CLONED_SHA}\n` };
+  });
   const { git, workspacesDir } = await makeService(fake);
 
   await assert.rejects(
     () => git.cloneRepo('https://github.com/example/app.git', 'main', 'dep_abc123'),
-    (error) => error.reason === 'NO_DOCKERFILE'
+    (error) => error.reason === 'UNSAFE_SYMLINK'
   );
   await assert.rejects(() => fs.access(path.join(workspacesDir, 'dep_abc123')));
 });

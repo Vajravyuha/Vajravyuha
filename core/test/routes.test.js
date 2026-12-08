@@ -390,7 +390,7 @@ test('GET /deployments lists newest deployments and requires X-API-Key', async (
     assert.equal(deployments[0].repoUrl, 'https://github.com/example/app.git');
     assert.equal(deployments[0].branch, 'main');
     assert.deepEqual(Object.keys(deployments[0]).sort(), [
-      'appName', 'branch', 'commitSha', 'createdAt', 'criticalCount', 'environment',
+      'appName', 'branch', 'commitSha', 'createdAt', 'criticalCount', 'environment', 'findings',
       'highCount', 'id', 'lowCount', 'mediumCount', 'port', 'reason', 'repoUrl',
       'restartCount', 'status', 'updatedAt'
     ]);

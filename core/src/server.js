@@ -10,11 +10,11 @@ const { createProxyService } = require('./services/proxy');
 const { createSupervisor } = require('./services/supervisor');
 const { createRedactingLogger, redact } = require('./utils/redact');
 
-// Wait until an HTTP server is listening on all interfaces.
-function listen(server, port) {
+// Wait until an HTTP server is listening on the requested host (API) or all interfaces (proxy).
+function listen(server, port, host = '0.0.0.0') {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '0.0.0.0', () => resolve(server));
+    server.listen(port, host, () => resolve(server));
   });
 }
 
@@ -51,8 +51,10 @@ async function startServer() {
   app.use('/', createRoutes({ store, orchestrator, atlasClient, config }));
   app.use((error, request, response, next) => {
     if (response.headersSent) return next(error);
-    const status = error && error.status === 400 ? 400 : 500;
-    response.status(status).json({ error: status === 400 ? 'INVALID_REQUEST' : 'INTERNAL_ERROR' });
+    const tooLarge = error && (error.type === 'entity.too.large' || error.status === 413);
+    const status = tooLarge ? 413 : ((error && error.status === 400) || (error && error.type === 'entity.parse.failed') ? 400 : 500);
+    const code = status === 413 ? 'PAYLOAD_TOO_LARGE' : (status === 400 ? 'INVALID_REQUEST' : 'INTERNAL_ERROR');
+    response.status(status).json({ error: code });
   });
   const apiServer = http.createServer(app);
 
@@ -60,10 +62,10 @@ async function startServer() {
   proxy.refreshTarget();
   supervisor.start();
   await Promise.all([
-    listen(apiServer, config.port),
-    listen(proxy.server, config.proxyPort)
+    listen(apiServer, config.port, config.apiHost || '127.0.0.1'),
+    listen(proxy.server, config.proxyPort, '0.0.0.0')
   ]);
-  startupLogger.info(`Vajravyuha Core API listening on ${config.port}`);
+  startupLogger.info(`Vajravyuha Core API listening on ${config.apiHost || '127.0.0.1'}:${config.port}`);
   startupLogger.info(`Vajravyuha Core proxy listening on ${config.proxyPort}`);
 
   // Stop timers and close all resources when the process receives a shutdown signal.

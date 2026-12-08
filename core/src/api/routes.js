@@ -6,9 +6,12 @@ const {
   deploymentListQuerySchema,
   secretsRequestSchema,
   appNameSchema,
+  heimdallTelemetrySchema,
+  heimdallVerdictSchema,
   toDeploymentResponse,
   toDeploymentSummary
 } = require('./schemas');
+const { createHeimdallService } = require('../services/heimdall');
 const { redact } = require('../utils/redact');
 
 // Compare API keys in constant time using fixed-length SHA-256 digests.
@@ -61,7 +64,27 @@ function createRoutes({ store, orchestrator, atlasClient, config }) {
     }
     next();
   });
+  // Heimdall ingest routes get a deliberately small body limit; the global
+  // parser skips bodies already parsed here (body-parser sets req._body).
+  router.use(
+    ['/deployments/:id/heimdall/telemetry', '/deployments/:id/heimdall/verdict'],
+    express.json({ limit: '16kb' })
+  );
   router.use(express.json({ limit: '1mb' }));
+  // Map body-parser failures to stable errors (must be mounted after the json parsers).
+  router.use((error, request, response, next) => {
+    if (response.headersSent) return next(error);
+    const type = error && error.type;
+    if (type === 'entity.too.large' || (error && error.status === 413)) {
+      response.status(413).json({ error: 'PAYLOAD_TOO_LARGE' });
+      return;
+    }
+    if (type === 'entity.parse.failed' || (error && error.status === 400)) {
+      response.status(400).json({ error: 'INVALID_REQUEST' });
+      return;
+    }
+    next(error);
+  });
 
   router.post('/deployments', asyncRoute(async (request, response) => {
     const parsed = deployRequestSchema.safeParse(request.body);
@@ -112,6 +135,86 @@ function createRoutes({ store, orchestrator, atlasClient, config }) {
     }
     const stopped = await orchestrator.stop(request.params.id);
     response.json({ id: stopped.id, status: stopped.status });
+  }));
+
+  const heimdall = createHeimdallService();
+
+  const HEIMDALL_DISCLAIMER =
+    'EXPERIMENTAL / ADVISORY — Heimdall output is telemetry and advisory information only. ' +
+    'It is not a control signal, and INFECTED does not mean malware was detected.';
+
+  // Map a Zod failure to the 400 response shared by the heimdall routes.
+  function invalidRequest(response, parsed) {
+    response.status(400).json({
+      error: 'INVALID_REQUEST',
+      details: parsed.error.issues.map((issue) => ({
+        path: issue.path.join('.'),
+        message: issue.message
+      }))
+    });
+  }
+
+  router.post('/deployments/:id/heimdall/telemetry', asyncRoute(async (request, response) => {
+    const deployment = store.getDeployment(request.params.id);
+    if (!deployment) {
+      response.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    const parsed = heimdallTelemetrySchema.safeParse(request.body);
+    if (!parsed.success) {
+      invalidRequest(response, parsed);
+      return;
+    }
+    const snapshots = heimdall.pushTelemetry(deployment.id, parsed.data);
+    response.status(202).json({ stored: true, deploymentId: deployment.id, snapshots });
+  }));
+
+  router.post('/deployments/:id/heimdall/verdict', asyncRoute(async (request, response) => {
+    const deployment = store.getDeployment(request.params.id);
+    if (!deployment) {
+      response.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    const parsed = heimdallVerdictSchema.safeParse(request.body);
+    if (!parsed.success) {
+      invalidRequest(response, parsed);
+      return;
+    }
+    if (typeof store.insertHeimdallVerdict !== 'function') {
+      response.status(501).json({ error: 'HEIMDALL_STORE_UNAVAILABLE' });
+      return;
+    }
+    const { inserted } = store.insertHeimdallVerdict({
+      deploymentId: deployment.id,
+      ...parsed.data
+    });
+    const latest = store.getLatestHeimdallVerdict(deployment.id);
+    response.status(200).json({
+      stored: inserted,
+      duplicate: !inserted,
+      verdict: latest,
+      experimental: true,
+      advisory: true
+    });
+  }));
+
+  router.get('/deployments/:id/heimdall', asyncRoute(async (request, response) => {
+    const deployment = store.getDeployment(request.params.id);
+    if (!deployment) {
+      response.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    const latest = typeof store.getLatestHeimdallVerdict === 'function'
+      ? store.getLatestHeimdallVerdict(deployment.id)
+      : null;
+    response.json({
+      deploymentId: deployment.id,
+      verdict: latest,
+      telemetry: heimdall.getTelemetry(deployment.id),
+      experimental: true,
+      advisory: true,
+      disclaimer: HEIMDALL_DISCLAIMER
+    });
   }));
 
   router.get('/deployments/:id/logs', asyncRoute(async (request, response) => {

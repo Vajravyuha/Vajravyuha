@@ -101,6 +101,47 @@ function runCommand(execFileImpl, file, args, options) {
   });
 }
 
+// Build a minimal environment for every git child process: no Core secrets,
+// no git system/global configuration that could rewrite URLs or hooks.
+function buildGitEnv() {
+  return {
+    PATH: process.env.PATH || '/usr/bin:/bin',
+    HOME: process.env.HOME || '/tmp',
+    LANG: process.env.LANG || 'C.UTF-8',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null'
+  };
+}
+
+// Reject any symlink inside the checkout that resolves outside of it.
+// An attacker-controlled repository must not be able to point Core's file
+// walks (and the later docker build context) at files outside the checkout.
+async function assertNoEscapingSymlinks(directory) {
+  const root = await fs.realpath(directory);
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    const entries = await fs.readdir(current, { withFileTypes: true });
+    for (const entry of entries) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) {
+        let target;
+        try {
+          target = await fs.realpath(entryPath);
+        } catch {
+          throw createGitError('UNSAFE_SYMLINK', `Checkout contains an unresolvable symlink: ${path.relative(root, entryPath)}`);
+        }
+        if (target !== root && !target.startsWith(root + path.sep)) {
+          throw createGitError('UNSAFE_SYMLINK', `Checkout contains a symlink pointing outside it: ${path.relative(root, entryPath)}`);
+        }
+        continue;
+      }
+      if (entry.isDirectory()) stack.push(entryPath);
+    }
+  }
+}
+
 // Convert a failed or killed git call into CLONE_TIMEOUT or CLONE_FAILED.
 function cloneFailure(error, timeoutMs) {
   const timedOut = Boolean(
@@ -157,7 +198,7 @@ function createGitService({
         ['clone', '--depth', '1', '--branch', branchName, '--', url, directory],
         {
           cwd: path.dirname(directory),
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+          env: buildGitEnv(),
           timeout: timeoutMs,
           maxBuffer: MAX_BUFFER_BYTES
         }
@@ -170,9 +211,7 @@ function createGitService({
           `Repository is larger than ${Math.round(maxRepoBytes / (1024 * 1024))} MB`
         );
       }
-      if (!(await hasDockerfile(directory))) {
-        throw createGitError('NO_DOCKERFILE', 'Repository has no Dockerfile at its root');
-      }
+      await assertNoEscapingSymlinks(directory);
 
       const revParse = await runCommand(
         execFileImpl,
@@ -180,7 +219,7 @@ function createGitService({
         ['-C', directory, 'rev-parse', 'HEAD'],
         {
           cwd: path.dirname(directory),
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+          env: buildGitEnv(),
           timeout: timeoutMs,
           maxBuffer: MAX_BUFFER_BYTES
         }
@@ -189,7 +228,7 @@ function createGitService({
       if (!/^[a-fA-F0-9]{7,64}$/.test(commitSha)) {
         throw createGitError('CLONE_FAILED', 'git rev-parse HEAD did not return a commit SHA');
       }
-      return { dir: directory, commitSha };
+      return { dir: directory, commitSha, hasDockerfile: await hasDockerfile(directory) };
     } catch (error) {
       await removeDirectory(directory);
       if (error && error.reason) throw error;
@@ -213,6 +252,8 @@ function createGitService({
 module.exports = {
   createGitService,
   sanitizeMessage,
+  buildGitEnv,
+  assertNoEscapingSymlinks,
   WORKSPACES_DIR,
   CLONE_TIMEOUT_MS,
   MAX_REPO_BYTES

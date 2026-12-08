@@ -1,0 +1,16 @@
+# Heimdall image build context: keep it small and deterministic.
+.git
+.venv
+venv
+__pycache__
+*.pyc
+logs
+results/*.jsonl
+results/*.md
+# Java/Atlas tree is not needed inside the Heimdall image
+src
+pom.xml
+.mvn
+mvnw
+mvnw.cmd
+.gitattributes

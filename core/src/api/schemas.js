@@ -53,6 +53,37 @@ const contextDirSchema = z.string()
   .max(512)
   .refine(resolvesInsideSamples, { message: 'contextDir must resolve inside core/samples' });
 
+// --- Heimdall (advisory) schemas ---
+// Strict: unknown fields are rejected; sizes are bounded; the caller must
+// always label output as experimental and advisory.
+const heimdallTimestampSchema = z.string().datetime({ offset: true, message: 'timestamp must be ISO-8601 with timezone' });
+
+const heimdallTelemetrySchema = z.object({
+  timestamp: heimdallTimestampSchema,
+  windowSeconds: z.number().positive().max(600),
+  totalSyscalls: z.number().int().min(0).max(1e12),
+  syscallRate: z.number().min(0).max(1e12),
+  cumulativeTotalSyscalls: z.number().int().min(0).max(1e15),
+  topSyscalls: z.array(z.object({
+    name: z.string().regex(/^[A-Za-z0-9_]{1,64}$/, 'syscall name must be a bare identifier'),
+    count: z.number().int().min(0).max(1e15)
+  }).strict()).max(10).default([])
+}).strict();
+
+const heimdallVerdictSchema = z.object({
+  timestamp: heimdallTimestampSchema,
+  verdict: z.enum(['CLEAN', 'INFECTED', 'UNCERTAIN']),
+  reason: z.string().trim().min(1).max(500),
+  infectedProbability: z.number().min(0).max(1).nullable(),
+  thresholdUsed: z.number().min(0).max(1).nullable(),
+  totalSyscalls: z.number().int().min(0).max(1e15),
+  modelVersion: z.string().trim().min(1).max(100),
+  experimental: z.literal(true),
+  advisory: z.literal(true),
+  windowSeconds: z.number().positive().max(3600),
+  uncertaintyChecksFired: z.array(z.string().trim().min(1).max(100)).max(10).default([])
+}).strict();
+
 // Validate and normalize the public deployment request without accepting extra fields.
 const deployRequestSchema = z.object({
   appName: appNameSchema,
@@ -66,7 +97,15 @@ const deployRequestSchema = z.object({
   ).default('core'),
   envVars: z.record(z.string(), z.string()).optional().default({}),
   contextDir: contextDirSchema.optional(),
-  useSecrets: z.boolean().default(false)
+  useSecrets: z.boolean().default(false),
+  containerPort: z.number().int().min(1).max(65535).optional(),
+  healthPath: z.string()
+    .min(1)
+    .max(200)
+    .startsWith('/', 'healthPath must start with /')
+    .refine((value) => !value.includes('?') && !value.includes('#'), { message: 'healthPath must not contain a query or fragment' })
+    .refine((value) => !value.includes('..'), { message: 'healthPath must not contain ..' })
+    .optional()
 }).strict().superRefine((value, issues) => {
   // A repository and a local sample directory are mutually exclusive sources.
   if (value.repoUrl !== undefined && value.contextDir !== undefined) {
@@ -122,6 +161,7 @@ function toDeploymentResponse(row) {
     mediumCount: row.mediumCount,
     lowCount: row.lowCount,
     restartCount: row.restartCount,
+    findings: row.findings ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   };
@@ -144,6 +184,7 @@ function toDeploymentSummary(row) {
     lowCount: row.lowCount,
     restartCount: row.restartCount,
     reason: row.reason,
+    findings: row.findings ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   };
@@ -154,6 +195,8 @@ module.exports = {
   repoUrlSchema,
   branchSchema,
   deployRequestSchema,
+  heimdallTelemetrySchema,
+  heimdallVerdictSchema,
   deploymentListQuerySchema,
   secretsRequestSchema,
   resolvesInsideSamples,
